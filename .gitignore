@@ -39,3 +39,6 @@ Thumbs.db
 repomix-output.xml
 *.tsbuildinfo
 .cache/
+# Wrangler
+.wrangler/
+apps/api/.dev.vars
