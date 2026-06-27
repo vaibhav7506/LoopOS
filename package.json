@@ -1,0 +1,15 @@
+{
+  "name": "loopos-monorepo",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "npm run dev --workspace=apps/api",
+    "dev:web": "npm run dev --workspace=apps/web",
+    "deploy:api": "npm run deploy --workspace=apps/api",
+    "db:migrate:local": "wrangler d1 execute loopos --local --file=apps/api/src/db/schema.sql",
+    "db:migrate:remote": "wrangler d1 execute loopos --remote --file=apps/api/src/db/schema.sql"
+  }
+}

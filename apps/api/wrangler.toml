@@ -1,0 +1,22 @@
+name = "loopos-api"
+main = "src/index.ts"
+compatibility_date = "2024-05-02"
+
+[vars]
+# TODO: Replace with your actual AI Gateway base URL
+AI_GATEWAY_BASE = "https://gateway.ai.cloudflare.com/v1/f32b4f187347c94fd3b1c0285c262560/loopos/openai/chat/completions"
+# Set the Groq provider secret with:
+# wrangler secret put GROQ_API_KEY --cwd apps/api
+
+[[d1_databases]]
+binding = "DB"
+database_name = "loopos"
+database_id = "ff2aaf72-f397-4b86-870e-0fb2846aff91"
+
+[[durable_objects.bindings]]
+name = "LOOP_EXECUTOR"
+class_name = "LoopExecutor"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["LoopExecutor"]
