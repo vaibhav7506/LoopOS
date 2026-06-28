@@ -113,7 +113,7 @@ async function callGroqWithRetry(
   method: 'POST',
   headers: {
     'Content-Type': 'application/json',
-    'cf-aig-authorization': `Bearer ${apiKey}`,
+    'Authorization': `Bearer ${apiKey}`,   
   },
   body: JSON.stringify(body),
 });
@@ -186,7 +186,7 @@ export async function runGenerator(
   env: Env,
 ): Promise<GeneratorResult> {
 
-  const url = `${env.AI_GATEWAY_BASE}/v1/chat/completions`;
+  const url = `${env.AI_GATEWAY_BASE}/chat/completions`;
 
   console.log("========== GENERATOR DEBUG ==========");
   console.log("AI_GATEWAY_BASE =", env.AI_GATEWAY_BASE);
@@ -219,7 +219,7 @@ export async function runGenerator(
   });
 
   const body = {
-    model: "llama-3.3-70b-versatile",
+    model: "openai/gpt-oss-120b",
     messages,
     max_tokens: maxTokens,
   };

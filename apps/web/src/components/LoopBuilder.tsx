@@ -117,7 +117,7 @@ export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="e.g. Dialogue Terminology Optimizer"
-            className="w-full px-4 py-2.5 rounded bg-lf-bg border border-lf-border text-white text-sm font-sans focus:outline-none focus:border-lf-accent focus:shadow-[0_0_10px_rgba(0,242,254,0.15)] transition-all duration-200"
+            className="w-full px-4 py-2.5 rounded bg-lf-bg border border-lf-border text-white text-sm font-sans focus:outline-none focus:border-lf-accent focus:shadow-[0_0_10px_rgba(249,115,22,0.15)] transition-all duration-200"
           />
         </div>
 
@@ -131,7 +131,7 @@ export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
             value={goal}
             onChange={(e) => setGoal(e.target.value)}
             placeholder="Describe the ultimate objective here. For example: Write a screenplay dialogue between two astronauts debating orbital physics."
-            className="w-full px-4 py-3 rounded bg-lf-bg border border-lf-border text-white text-sm leading-relaxed focus:outline-none focus:border-lf-accent focus:shadow-[0_0_10px_rgba(0,242,254,0.15)] transition-all duration-200"
+            className="w-full px-4 py-3 rounded bg-lf-bg border border-lf-border text-white text-sm leading-relaxed focus:outline-none focus:border-lf-accent focus:shadow-[0_0_10px_rgba(249,115,22,0.15)] transition-all duration-200"
           />
         </div>
 
@@ -143,7 +143,7 @@ export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
             className="flex items-center justify-between w-full text-xs font-mono uppercase tracking-wider text-lf-text-dim hover:text-white transition-colors duration-200"
           >
             <span>3. Generator System Prompt (Optional)</span>
-            <span className="text-[#00f2fe] font-bold text-sm">
+            <span className="text-[#f97316] font-bold text-sm">
               {showSystemPrompt ? '[-]' : '[+]'}
             </span>
           </button>
@@ -158,7 +158,7 @@ export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
                 value={generatorSystemPrompt}
                 onChange={(e) => setGeneratorSystemPrompt(e.target.value)}
                 placeholder="You are an expert screenwriter trained in technical astrophysics dialog. Maintain suspense and keep responses strictly in screenplay format..."
-                className="w-full px-3 py-2 rounded bg-lf-bg border border-lf-border text-white text-xs font-mono leading-relaxed focus:outline-none focus:border-lf-accent focus:shadow-[0_0_10px_rgba(0,242,254,0.15)] transition-all duration-200"
+                className="w-full px-3 py-2 rounded bg-lf-bg border border-lf-border text-white text-xs font-mono leading-relaxed focus:outline-none focus:border-lf-accent focus:shadow-[0_0_10px_rgba(249,115,22,0.15)] transition-all duration-200"
               />
             </div>
           )}
@@ -360,7 +360,7 @@ export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
             className={`w-full py-3 rounded-lg text-sm font-mono uppercase font-semibold border transition-all duration-300 ${
               isSubmitting
                 ? 'bg-lf-accent/5 border-lf-accent/30 text-lf-accent cursor-wait animate-pulse'
-                : 'bg-lf-accent text-[#07080a] border-transparent hover:bg-transparent hover:text-lf-accent hover:border-lf-accent hover:shadow-[0_0_20px_rgba(0,242,254,0.35)]'
+                : 'bg-lf-accent text-[#07080a] border-transparent hover:bg-transparent hover:text-lf-accent hover:border-lf-accent hover:shadow-[0_0_20px_rgba(249,115,22,0.35)]'
             }`}
           >
             {isSubmitting ? 'Initializing Self-Improving Loop...' : '[ Execute Loop Operations ]'}

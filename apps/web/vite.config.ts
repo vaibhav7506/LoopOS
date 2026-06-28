@@ -6,10 +6,14 @@ export default defineConfig({
   server: {
     port: 3000,
     proxy: {
-      '/api': {
+      '/loops': {
         target: 'http://127.0.0.1:8787',
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api/, ''),
+        ws: true,
+      },
+      '/runs': {
+        target: 'http://127.0.0.1:8787',
+        changeOrigin: true,
         ws: true,
       },
     },

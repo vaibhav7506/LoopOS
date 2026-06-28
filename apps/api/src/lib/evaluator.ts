@@ -29,7 +29,7 @@ export class EvaluatorError extends Error {
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const EVALUATOR_MAX_TOKENS = 4_096;
+const EVALUATOR_MAX_TOKENS = 1_536;
 const MAX_PARSE_RETRIES = 2;
 
 // ── Evaluator system prompt ───────────────────────────────────────────────────
@@ -273,12 +273,12 @@ export async function runEvaluator(
   generatorOutput: string,
   env: Env,
 ): Promise<EvaluatorResult> {
-  const url = `${env.AI_GATEWAY_BASE}/v1/chat/completions`;
+  const url = `${env.AI_GATEWAY_BASE}/chat/completions`;
 
   const userMessage = buildUserMessage(config.rubric, generatorOutput);
 
   const requestBody: Record<string, unknown> = {
-    model:      'llama-3.3-70b-versatile',
+    model:      'openai/gpt-oss-20b',
     max_tokens: EVALUATOR_MAX_TOKENS,
     messages:   [
       { role: 'system', content: EVALUATOR_SYSTEM_PROMPT },

@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import { RunStatus } from '@loopos/shared';
 import type { LoopConfig, RunRecord, RunStreamEvent } from '@loopos/shared';
 
+const API_BASE = import.meta.env.VITE_API_BASE ?? '';
+
 export interface LoopStore {
   loops: LoopConfig[];
   activeRun?: RunRecord;
@@ -19,7 +21,7 @@ export const useLoopStore = create<LoopStore>((set, get) => ({
 
   fetchLoops: async () => {
     try {
-      const res = await fetch('/api/loops');
+      const res = await fetch(`${API_BASE}/loops`);
       if (!res.ok) throw new Error('Failed to fetch loops');
       const data = await res.json() as LoopConfig[];
       set({ loops: data });
@@ -29,7 +31,7 @@ export const useLoopStore = create<LoopStore>((set, get) => ({
   },
 
   createLoop: async (config) => {
-    const res = await fetch('/api/loops', {
+    const res = await fetch(`${API_BASE}/loops`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -38,10 +40,10 @@ export const useLoopStore = create<LoopStore>((set, get) => ({
     });
 
     if (!res.ok) {
-  const text = await res.text();
-  console.error("API Error:", text);
-  throw new Error(text || "Failed to create loop");
-}
+      const text = await res.text();
+      console.error("API Error:", text);
+      throw new Error(text || "Failed to create loop");
+    }
 
     const created = await res.json() as LoopConfig;
     set(state => ({
@@ -51,7 +53,6 @@ export const useLoopStore = create<LoopStore>((set, get) => ({
   },
 
   startRun: async (loopId) => {
-    // 1. Close any existing socket to prevent leaks
     const currentSocket = get().socket;
     if (currentSocket) {
       try { currentSocket.close(); } catch {}
@@ -59,8 +60,7 @@ export const useLoopStore = create<LoopStore>((set, get) => ({
 
     set({ activeRun: undefined, socket: undefined });
 
-    // 2. Post to start run endpoint
-    const runRes = await fetch(`/api/loops/${loopId}/run`, {
+    const runRes = await fetch(`${API_BASE}/loops/${loopId}/run`, {
       method: 'POST',
     });
 
@@ -71,16 +71,17 @@ export const useLoopStore = create<LoopStore>((set, get) => ({
 
     const { runId } = await runRes.json() as { runId: string };
 
-    // 3. Fetch the initial run state from database
-    const stateRes = await fetch(`/api/runs/${runId}`);
+    const stateRes = await fetch(`${API_BASE}/runs/${runId}`);
     if (stateRes.ok) {
       const initialRun = await stateRes.json() as RunRecord;
       set({ activeRun: initialRun });
     }
 
-    // 4. Open WebSocket connection for real-time streaming updates
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/api/runs/${runId}/stream`;
+    const wsHost = API_BASE ? new URL(API_BASE).host : window.location.host;
+    const wsProtocol = API_BASE
+      ? (new URL(API_BASE).protocol === 'https:' ? 'wss:' : 'ws:')
+      : (window.location.protocol === 'https:' ? 'wss:' : 'ws:');
+    const wsUrl = `${wsProtocol}//${wsHost}/runs/${runId}/stream`;
     const socket = new WebSocket(wsUrl);
 
     socket.onmessage = (event) => {
@@ -99,21 +100,18 @@ export const useLoopStore = create<LoopStore>((set, get) => ({
         });
       } else if (streamEvent.type === 'iteration') {
         const iteration = streamEvent.iteration;
-        
-        // Append iteration cleanly, ensuring uniqueness
         const exists = activeRun.iterations.some(it => it.id === iteration.id);
         const updatedIterations = exists
           ? activeRun.iterations.map(it => it.id === iteration.id ? iteration : it)
           : [...activeRun.iterations, iteration];
 
-        // Sum costs and tokens dynamically to keep state in sync
         const totalCostUsd = updatedIterations.reduce((sum, it) => sum + it.costUsd, 0);
         const totalTokens = updatedIterations.reduce((sum, it) => sum + it.totalTokens, 0);
 
         set({
           activeRun: {
             ...activeRun,
-            status: RunStatus.GENERATING, // Keep responsive as generation restarts
+            status: RunStatus.GENERATING,
             iterations: updatedIterations,
             totalCostUsd,
             totalTokens,
