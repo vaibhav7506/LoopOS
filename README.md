@@ -8,7 +8,6 @@ Define a goal, configure an evaluation rubric, run generator–evaluator loops, 
 
 [![Live App](https://img.shields.io/badge/Live_App-Open_LoopOS-111111?style=for-the-badge&logo=cloudflare&logoColor=white)](https://loopos-web.pages.dev/)
 [![GitHub](https://img.shields.io/badge/Source-View_on_GitHub-181717?style=for-the-badge&logo=github)](https://github.com/vaibhav7506/LoopOS)
-[![Cloudflare](https://img.shields.io/badge/Runtime-Cloudflare_Workers-F38020?style=for-the-badge&logo=cloudflare&logoColor=white)](https://workers.cloudflare.com/)
 [![License](https://img.shields.io/badge/License-MIT-success?style=for-the-badge)](#license)
 
 </div>
