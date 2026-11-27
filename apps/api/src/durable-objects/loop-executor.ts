@@ -94,7 +94,8 @@ export class LoopExecutor {
     const path   = url.pathname;
     const method = request.method.toUpperCase();
 
-    if (method === 'POST' && path === '/start') return this.handleStart(request);
+    if (method === 'POST' && path === '/start')  return this.handleStart(request);
+    if (method === 'POST' && path === '/cancel') return this.handleCancel();
     if (method === 'GET'  && path === '/stream') return this.handleStream(request);
     if (method === 'GET'  && path === '/state')  return this.handleGetState();
 
@@ -154,7 +155,7 @@ export class LoopExecutor {
    * do not consume CPU while the alarm is between ticks.
    */
   private handleStream(request: Request): Response {
-    if (request.headers.get('Upgrade') !== 'websocket') {
+    if ((request.headers.get('Upgrade') ?? '').toLowerCase() !== 'websocket') {
       return new Response('Expected WebSocket upgrade', { status: 426 });
     }
 
@@ -162,6 +163,28 @@ export class LoopExecutor {
     this.ctx.acceptWebSocket(server);
 
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  // ── POST /cancel ────────────────────────────────────────────────────────────
+
+  /**
+   * Cancels an active run: deletes any scheduled alarm, transitions state to
+   * CANCELLED, persists to D1, and broadcasts `done`. Idempotent on terminal runs.
+   */
+  private async handleCancel(): Promise<Response> {
+    const state = await this.loadState();
+    if (!state) {
+      return json({ error: 'Run not initialized' }, 404);
+    }
+
+    if (isTerminalStatus(state.runStatus)) {
+      return json(this.toRunRecord(state));
+    }
+
+    await this.ctx.storage.deleteAlarm();
+    await this.terminateRun(state, RunStatus.CANCELLED, RunTerminationReason.CANCELLED);
+
+    return json(this.toRunRecord(state));
   }
 
   // ── GET /state ──────────────────────────────────────────────────────────────
@@ -216,6 +239,10 @@ export class LoopExecutor {
   // ── Core iteration logic ────────────────────────────────────────────────────
 
   private async runIteration(state: ExecutorState): Promise<void> {
+    if (isTerminalStatus(state.runStatus)) {
+      return;
+    }
+
     const { config } = state;
 
     // ── Pre-flight budget and iteration gates ──────────────────────────────
@@ -376,6 +403,19 @@ export class LoopExecutor {
 
     if (evalResult.verdict === 'pass') {
       await this.terminateRun(state, RunStatus.SUCCEEDED, RunTerminationReason.PASS);
+      return;
+    }
+
+    // ── Post-iteration budget / iteration limits ───────────────────────────
+    // Terminate immediately rather than scheduling an unnecessary extra alarm tick.
+
+    if (state.totalCostUsd >= config.maxBudgetUsd) {
+      await this.terminateRun(state, RunStatus.FAILED_BUDGET, RunTerminationReason.MAX_BUDGET);
+      return;
+    }
+
+    if (state.iterationsCompleted >= config.maxIterations) {
+      await this.terminateRun(state, RunStatus.FAILED_ITERATIONS, RunTerminationReason.MAX_ITERATIONS);
       return;
     }
 
@@ -672,6 +712,16 @@ export class LoopExecutor {
 }
 
 // ── Utility ──────────────────────────────────────────────────────────────────
+
+function isTerminalStatus(status: RunStatus): boolean {
+  return (
+    status === RunStatus.SUCCEEDED ||
+    status === RunStatus.FAILED_BUDGET ||
+    status === RunStatus.FAILED_ITERATIONS ||
+    status === RunStatus.CANCELLED ||
+    status === RunStatus.ERROR
+  );
+}
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {

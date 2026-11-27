@@ -1,18 +1,20 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useLoopStore } from '../store/loop-store';
-import type { RubricCriterion, Effort } from '@loopos/shared';
+import type { LoopConfig, RubricCriterion, Effort } from '@loopos/shared';
 
 interface LoopBuilderProps {
   onLoopCreated: (loopId: string) => void;
+  initialDraft?: LoopConfig | null;
+  onClearDraft?: () => void;
 }
 
-export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
+export default function LoopBuilder({ onLoopCreated, initialDraft, onClearDraft }: LoopBuilderProps) {
   const store = useLoopStore();
 
   // Form State
   const [name, setName] = useState('');
   const [goal, setGoal] = useState('');
-  
+
   // Generator system prompt (collapsible)
   const [showSystemPrompt, setShowSystemPrompt] = useState(false);
   const [generatorSystemPrompt, setGeneratorSystemPrompt] = useState('');
@@ -27,14 +29,33 @@ export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
 
   // Constraints & configuration
   const [maxIterations, setMaxIterations] = useState(5);
-  const [maxTurnsPerIteration, setMaxTurnsPerIteration] = useState(10);
   const [maxBudgetUsd, setMaxBudgetUsd] = useState(1.00);
   const [effort, setEffort] = useState<Effort>('medium');
-  const [allowWebSearch, setAllowWebSearch] = useState(false);
 
   // Submission control
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  // Populate form when cloning an existing loop
+  useEffect(() => {
+    if (!initialDraft) return;
+    setName(`${initialDraft.name} (Copy)`);
+    setGoal(initialDraft.goal);
+    setGeneratorSystemPrompt(initialDraft.generatorSystemPrompt ?? '');
+    setShowSystemPrompt(Boolean(initialDraft.generatorSystemPrompt));
+    setPassScore(initialDraft.passScore);
+    setRubric(
+      initialDraft.rubric.map(c => ({
+        name: c.name,
+        description: c.description,
+        weight: c.weight,
+      })),
+    );
+    setMaxIterations(initialDraft.maxIterations);
+    setMaxBudgetUsd(initialDraft.maxBudgetUsd);
+    setEffort(initialDraft.effort);
+    setSubmitError(null);
+  }, [initialDraft]);
 
   // Rubric modifiers
   const handleAddCriterion = () => {
@@ -56,34 +77,35 @@ export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
     e.preventDefault();
     setSubmitError(null);
 
-    // Validation
     if (!name.trim()) return setSubmitError('Loop Name is required.');
     if (!goal.trim()) return setSubmitError('System Goal is required.');
-    
+
     const invalidCriterion = rubric.some(c => !c.name.trim() || !c.description.trim());
     if (invalidCriterion) return setSubmitError('All rubric criteria must have a name and description.');
 
     setIsSubmitting(true);
 
     try {
-      // 1. Create the loop configuration
       const created = await store.createLoop({
-        name,
-        goal,
+        name: name.trim(),
+        goal: goal.trim(),
         generatorSystemPrompt: generatorSystemPrompt.trim() || undefined,
-        rubric: rubric.map(c => ({ ...c, id: crypto.randomUUID() })),
+        rubric: rubric.map(c => ({
+          id: crypto.randomUUID(),
+          name: c.name.trim(),
+          description: c.description.trim(),
+          weight: c.weight,
+        })),
         passScore,
         maxIterations,
-        maxTurnsPerIteration,
+        maxTurnsPerIteration: 1,
         maxBudgetUsd,
         effort,
-        allowWebSearch,
+        allowWebSearch: false,
       });
 
-      // 2. Start the execution run
       await store.startRun(created.id);
-      
-      // 3. Callback to update App state (switches to Observatory)
+      onClearDraft?.();
       onLoopCreated(created.id);
     } catch (err: any) {
       console.error(err);
@@ -95,11 +117,22 @@ export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
   return (
     <div className="w-full max-w-3xl mx-auto bg-lf-surface border border-lf-border rounded-xl p-6 md:p-8 shadow-[0_4px_30px_rgba(0,0,0,0.4)] backdrop-blur-md">
       <div className="mb-6">
-        <h2 className="text-xl font-bold font-mono tracking-wide text-white border-b border-lf-border pb-3 flex items-center justify-between">
+        <h2 className="text-xl font-bold font-mono tracking-wide text-white border-b border-lf-border pb-3 flex items-center justify-between gap-3">
           <span>// CREATE SELF-IMPROVEMENT LOOP</span>
-          <span className="text-[10px] text-lf-accent uppercase font-normal tracking-widest px-2 py-0.5 rounded border border-lf-accent/30 bg-lf-accent/5">
-            Engine Configurator
-          </span>
+          <div className="flex items-center gap-2">
+            {initialDraft && onClearDraft && (
+              <button
+                type="button"
+                onClick={onClearDraft}
+                className="text-[10px] font-mono px-2 py-0.5 rounded border border-lf-border text-lf-text-dim hover:text-white"
+              >
+                [Clear Clone]
+              </button>
+            )}
+            <span className="text-[10px] text-lf-accent uppercase font-normal tracking-widest px-2 py-0.5 rounded border border-lf-accent/30 bg-lf-accent/5">
+              Engine Configurator
+            </span>
+          </div>
         </h2>
         <p className="text-xs text-lf-text-dim mt-2 leading-relaxed">
           Define the objective, rubric evaluation vectors, resource budgets, and reasoning thresholds. The system will iterate autonomously until success criteria are met.
@@ -121,7 +154,7 @@ export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
           />
         </div>
 
-        {/* 2. Goal textarea (3 rows) */}
+        {/* 2. Goal textarea */}
         <div>
           <label className="block text-xs font-mono uppercase tracking-wider text-lf-accent mb-2">
             2. System Goal / Task Objective
@@ -135,7 +168,7 @@ export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
           />
         </div>
 
-        {/* 3. Generator system prompt (collapsible textarea, optional) */}
+        {/* 3. Generator system prompt */}
         <div className="border border-lf-border/50 rounded bg-lf-bg/40 p-4">
           <button
             type="button"
@@ -147,7 +180,7 @@ export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
               {showSystemPrompt ? '[-]' : '[+]'}
             </span>
           </button>
-          
+
           {showSystemPrompt && (
             <div className="mt-3">
               <p className="text-[10px] text-lf-text-dim mb-2 leading-relaxed">
@@ -164,7 +197,7 @@ export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
           )}
         </div>
 
-        {/* 4. Pass score threshold (number, 5–10, step 0.5, default 7.0) */}
+        {/* 4. Pass score threshold & Web search status */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-mono uppercase tracking-wider text-lf-accent mb-2">
@@ -189,22 +222,19 @@ export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
             </p>
           </div>
 
-          {/* 10. Allow web search checkbox (placed next to range for compact layout) */}
-          <div className="flex flex-col justify-end pb-1.5">
-            <label className="flex items-center cursor-pointer select-none space-x-3 mt-4 md:mt-0">
+          <div className="flex flex-col justify-end pb-1.5 opacity-50">
+            <label className="flex items-center cursor-not-allowed select-none space-x-3 mt-4 md:mt-0">
               <div className="relative">
-                <input
-                  type="checkbox"
-                  checked={allowWebSearch}
-                  onChange={(e) => setAllowWebSearch(e.target.checked)}
-                  className="sr-only"
-                />
-                <div className={`w-10 h-6 bg-lf-bg rounded-full border transition-colors ${allowWebSearch ? 'border-lf-accent bg-lf-accent/10' : 'border-lf-border'}`}></div>
-                <div className={`absolute top-1 left-1 w-4 h-4 rounded-full transition-transform ${allowWebSearch ? 'transform translate-x-4 bg-lf-accent' : 'bg-gray-500'}`}></div>
+                <input type="checkbox" checked={false} disabled className="sr-only" />
+                <div className="w-10 h-6 bg-lf-bg rounded-full border border-lf-border"></div>
+                <div className="absolute top-1 left-1 w-4 h-4 rounded-full bg-gray-600"></div>
               </div>
               <div>
-                <span className="text-xs font-mono uppercase tracking-wider text-white">Enable Web Search Tools</span>
-                <p className="text-[9px] text-lf-text-dim">Allows generator to research during execution.</p>
+                <span className="text-xs font-mono uppercase tracking-wider text-white">
+                  Enable Web Search Tools{' '}
+                  <span className="text-[9px] text-lf-accent">(Single-turn mode)</span>
+                </span>
+                <p className="text-[9px] text-lf-text-dim">Unavailable in single-turn Groq generator mode.</p>
               </div>
             </label>
           </div>
@@ -280,9 +310,8 @@ export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
           </div>
         </div>
 
-        {/* 6. Max iterations, 7. Turns per iteration, 8. Budget limit USD, 9. Effort select */}
+        {/* 6. Max iterations, 7. Max turns, 8. Budget, 9. Effort */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 border-t border-lf-border pt-4">
-          {/* 6. Max iterations */}
           <div>
             <label className="block text-[10px] font-mono uppercase tracking-wider text-lf-accent mb-1.5">
               6. Max Iterations
@@ -290,29 +319,25 @@ export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
             <input
               type="number"
               min="1"
-              max="20"
+              max="50"
               value={maxIterations}
               onChange={(e) => setMaxIterations(parseInt(e.target.value) || 5)}
               className="w-full px-3 py-1.5 rounded bg-lf-bg border border-lf-border text-white text-xs font-mono focus:outline-none focus:border-lf-accent"
             />
           </div>
 
-          {/* 7. Turns per iteration */}
-          <div>
+          <div className="opacity-50">
             <label className="block text-[10px] font-mono uppercase tracking-wider text-lf-accent mb-1.5">
-              7. Max Turns
+              7. Max Turns <span className="text-[9px] text-lf-text-dim">(Fixed: 1)</span>
             </label>
             <input
               type="number"
-              min="1"
-              max="30"
-              value={maxTurnsPerIteration}
-              onChange={(e) => setMaxTurnsPerIteration(parseInt(e.target.value) || 10)}
-              className="w-full px-3 py-1.5 rounded bg-lf-bg border border-lf-border text-white text-xs font-mono focus:outline-none focus:border-lf-accent"
+              disabled
+              value={1}
+              className="w-full px-3 py-1.5 rounded bg-lf-bg border border-lf-border text-gray-400 text-xs font-mono cursor-not-allowed"
             />
           </div>
 
-          {/* 8. Budget limit USD */}
           <div>
             <label className="block text-[10px] font-mono uppercase tracking-wider text-lf-accent mb-1.5">
               8. Budget (USD)
@@ -320,14 +345,14 @@ export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
             <input
               type="number"
               step="0.05"
-              min="0.10"
+              min="0.05"
+              max="100"
               value={maxBudgetUsd}
               onChange={(e) => setMaxBudgetUsd(parseFloat(e.target.value) || 1.00)}
               className="w-full px-3 py-1.5 rounded bg-lf-bg border border-lf-border text-white text-xs font-mono focus:outline-none focus:border-lf-accent"
             />
           </div>
 
-          {/* 9. Effort select */}
           <div>
             <label className="block text-[10px] font-mono uppercase tracking-wider text-lf-accent mb-1.5">
               9. Effort Level
@@ -352,7 +377,6 @@ export default function LoopBuilder({ onLoopCreated }: LoopBuilderProps) {
           </div>
         )}
 
-        {/* Submit */}
         <div className="pt-2">
           <button
             type="submit"

@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { useLoopStore } from '../store/loop-store';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useLoopStore, isTerminalRunStatus } from '../store/loop-store';
 import { RunStatus } from '@loopos/shared';
-import type { IterationRecord } from '@loopos/shared';
+import type { IterationRecord, LoopConfig } from '@loopos/shared';
+import { computeLineDiff, formatRunAsMarkdown } from '../utils/diff';
 import {
   ResponsiveContainer,
   LineChart,
@@ -11,11 +12,24 @@ import {
   CartesianGrid,
   Tooltip,
   ReferenceLine,
+  Legend,
 } from 'recharts';
 
 interface ObservatoryProps {
   loopId: string;
+  initialRunId?: string | null;
+  onRunSelected?: (runId: string | null) => void;
+  onCloneLoop?: (loop: LoopConfig) => void;
 }
+
+const CRITERION_COLORS = [
+  '#f97316',
+  '#10b981',
+  '#38bdf8',
+  '#a855f7',
+  '#f43f5e',
+  '#eab308',
+];
 
 // ── Toast Notification ────────────────────────────────────────────────────────
 
@@ -64,7 +78,6 @@ function SnapshotModal({ content, onClose }: { content: string; onClose: () => v
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // Close on Escape
   useEffect(() => {
     const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', handler);
@@ -77,14 +90,13 @@ function SnapshotModal({ content, onClose }: { content: string; onClose: () => v
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}
     >
       <div className="bg-lf-surface border border-lf-border rounded-xl w-full max-w-3xl max-h-[80vh] flex flex-col shadow-2xl">
-        {/* Modal header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-lf-border">
           <div>
             <h3 className="text-sm font-bold font-mono text-white uppercase tracking-wider">
               Generator Prompt Snapshot
             </h3>
             <p className="text-[10px] text-lf-text-dim font-mono mt-0.5">
-              Full system prompt as sent to the generator at this iteration
+              Full prompt sent to the generator at this iteration
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -106,7 +118,6 @@ function SnapshotModal({ content, onClose }: { content: string; onClose: () => v
             </button>
           </div>
         </div>
-        {/* Modal body */}
         <div className="overflow-y-auto flex-1 p-5">
           <pre className="text-xs font-mono text-gray-300 leading-relaxed whitespace-pre-wrap select-text">
             {content}
@@ -119,14 +130,70 @@ function SnapshotModal({ content, onClose }: { content: string; onClose: () => v
 
 // ── Main Observatory Component ────────────────────────────────────────────────
 
-export default function Observatory({ loopId }: ObservatoryProps) {
+export default function Observatory({ loopId, initialRunId, onRunSelected, onCloneLoop }: ObservatoryProps) {
   const store = useLoopStore();
-  const run = store.activeRun;
+  const run = store.activeRun?.loopId === loopId ? store.activeRun : undefined;
+  const loopConfig = store.loops.find(l => l.id === loopId);
+  const loopRuns = store.runsByLoop[loopId] ?? [];
 
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
+  const [diffOpenCards, setDiffOpenCards] = useState<Record<string, boolean>>({});
+  const [chartMode, setChartMode] = useState<'overall' | 'criteria'>('overall');
   const [snapshotModal, setSnapshotModal] = useState<{ open: boolean; content: string }>({ open: false, content: '' });
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const prevStatusRef = useRef<RunStatus | null>(null);
+  const [loadingRuns, setLoadingRuns] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+
+  const prevRunRef = useRef<{ id: string; status: RunStatus } | null>(null);
+
+  const addToast = useCallback((type: Toast['type'], message: string) => {
+    const id = Math.random().toString(36).slice(2);
+    setToasts(prev => [...prev, { id, type, message }]);
+    setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 5000);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts(prev => prev.filter(t => t.id !== id));
+  }, []);
+
+  // Load run history for the selected loop and restore latest/requested run
+  useEffect(() => {
+    let cancelled = false;
+    const syncRuns = async () => {
+      setLoadingRuns(true);
+      const runs = await store.fetchRunsForLoop(loopId);
+      if (cancelled) return;
+
+      const currentActive = useLoopStore.getState().activeRun;
+      if (currentActive && currentActive.loopId === loopId) {
+        onRunSelected?.(currentActive.id);
+        setLoadingRuns(false);
+        return;
+      }
+
+      const targetRunId =
+        initialRunId && runs.some(r => r.id === initialRunId)
+          ? initialRunId
+          : runs[0]?.id;
+
+      if (targetRunId) {
+        const loaded = await store.loadRun(targetRunId);
+        if (!cancelled && loaded) {
+          onRunSelected?.(loaded.id);
+        }
+      } else {
+        onRunSelected?.(null);
+      }
+
+      if (!cancelled) setLoadingRuns(false);
+    };
+
+    void syncRuns();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loopId]);
 
   // Auto-expand newest iteration card
   useEffect(() => {
@@ -139,47 +206,124 @@ export default function Observatory({ loopId }: ObservatoryProps) {
     }
   }, [run?.iterations]);
 
-  // Run completion toast
+  // Run completion toast — only fires on real status transitions for the SAME run
   useEffect(() => {
-    const prev = prevStatusRef.current;
-    const curr = run?.status ?? null;
+    if (!run) {
+      prevRunRef.current = null;
+      return;
+    }
 
-    if (prev !== null && prev !== curr) {
-      if (curr === RunStatus.SUCCEEDED) {
-        addToast('success', `Run completed — target score reached!`);
-      } else if (curr === RunStatus.FAILED_BUDGET) {
+    const prev = prevRunRef.current;
+    if (prev && prev.id === run.id && prev.status !== run.status) {
+      if (run.status === RunStatus.SUCCEEDED) {
+        addToast('success', 'Run completed — target score reached!');
+      } else if (run.status === RunStatus.FAILED_BUDGET) {
         addToast('error', 'Run stopped: budget limit exceeded.');
-      } else if (curr === RunStatus.FAILED_ITERATIONS) {
+      } else if (run.status === RunStatus.FAILED_ITERATIONS) {
         addToast('error', 'Run stopped: max iterations reached.');
-      } else if (curr === RunStatus.ERROR) {
+      } else if (run.status === RunStatus.CANCELLED) {
+        addToast('info', 'Run cancelled by user.');
+      } else if (run.status === RunStatus.ERROR) {
         addToast('error', 'Run encountered an execution error.');
       }
     }
-    prevStatusRef.current = curr;
-  }, [run?.status]);
 
-  const addToast = (type: Toast['type'], message: string) => {
-    const id = Math.random().toString(36).slice(2);
-    setToasts(prev => [...prev, { id, type, message }]);
-    setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 5000);
-  };
-
-  const dismissToast = useCallback((id: string) => {
-    setToasts(prev => prev.filter(t => t.id !== id));
-  }, []);
+    prevRunRef.current = { id: run.id, status: run.status };
+  }, [run?.id, run?.status, addToast]);
 
   const handleToggleCard = (id: string) => {
     setExpandedCards(prev => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const handleToggleDiff = (id: string) => {
+    setDiffOpenCards(prev => ({ ...prev, [id]: !prev[id] }));
+  };
+
   const handleStartRun = async () => {
     try {
-      await store.startRun(loopId);
+      const runId = await store.startRun(loopId);
+      onRunSelected?.(runId);
     } catch (err) {
       console.error('Failed to trigger run:', err);
       addToast('error', 'Failed to start run. Check console.');
     }
   };
+
+  const handleSelectRun = async (runId: string) => {
+    const loaded = await store.loadRun(runId);
+    if (loaded) {
+      onRunSelected?.(loaded.id);
+    }
+  };
+
+  const handleCancelRun = async () => {
+    if (!run) return;
+    setCancelling(true);
+    try {
+      await store.cancelRun(run.id);
+    } catch (err) {
+      console.error('Failed to cancel run:', err);
+      addToast('error', 'Failed to cancel run.');
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const handleExport = (format: 'json' | 'md') => {
+    if (!run) return;
+    const content =
+      format === 'json'
+        ? JSON.stringify({ loop: loopConfig, run }, null, 2)
+        : formatRunAsMarkdown(run, loopConfig);
+    const mime = format === 'json' ? 'application/json' : 'text/markdown';
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `loopos-run-${run.id.slice(0, 8)}.${format}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // Build chart data supporting both overall weighted score & per-criterion scores
+  const { chartData, criterionSeries } = useMemo(() => {
+    if (!run || run.iterations.length === 0) {
+      return { chartData: [], criterionSeries: [] as { id: string; name: string; color: string }[] };
+    }
+
+    const seriesMap = new Map<string, { id: string; name: string; color: string }>();
+    for (const it of run.iterations) {
+      for (const cr of it.criterionResults) {
+        if (!seriesMap.has(cr.criterionId)) {
+          const color = CRITERION_COLORS[seriesMap.size % CRITERION_COLORS.length];
+          seriesMap.set(cr.criterionId, {
+            id: cr.criterionId,
+            name: cr.criterionName,
+            color,
+          });
+        }
+      }
+    }
+
+    const data = run.iterations.map(it => {
+      const row: Record<string, any> = {
+        id: it.id,
+        iterationNumber: it.iterationNumber,
+        score: it.score,
+        verdict: it.verdict,
+        anomalyType: it.anomalyType,
+      };
+      for (const cr of it.criterionResults) {
+        row[`cr_${cr.criterionId}`] = cr.score;
+      }
+      return row;
+    });
+
+    return {
+      chartData: data,
+      criterionSeries: Array.from(seriesMap.values()),
+    };
+  }, [run]);
 
   // ── 0. Empty State ──────────────────────────────────────────────────────────
 
@@ -191,16 +335,31 @@ export default function Observatory({ loopId }: ObservatoryProps) {
           <div className="w-16 h-16 rounded-full bg-lf-accent/5 border border-lf-accent/20 flex items-center justify-center mx-auto mb-4 animate-pulse">
             <span className="text-lf-accent text-xl font-mono">📡</span>
           </div>
-          <h3 className="text-lg font-bold font-mono text-white mb-2">NO ACTIVE TELEMETRY</h3>
+          <h3 className="text-lg font-bold font-mono text-white mb-2">
+            {loadingRuns ? 'LOADING TELEMETRY...' : 'NO ACTIVE TELEMETRY'}
+          </h3>
           <p className="text-xs text-lf-text-dim max-w-md mx-auto mb-6 leading-relaxed">
-            No current or historical runs were found in session memory for this loop. Trigger a run instance to start self-improving evaluation cycles.
+            {loopConfig
+              ? `Ready to execute "${loopConfig.name}". Launch a run to stream live generator and evaluator iterations.`
+              : 'No runs were found for this loop yet. Trigger a run instance to start self-improving evaluation cycles.'}
           </p>
-          <button
-            onClick={handleStartRun}
-            className="px-6 py-2.5 rounded bg-lf-accent text-[#07080a] font-mono text-xs font-bold hover:bg-transparent hover:text-lf-accent hover:border-lf-accent border border-transparent transition-all duration-300 hover:shadow-[0_0_15px_rgba(249,115,22,0.3)]"
-          >
-            [ Launch Run Operations ]
-          </button>
+          <div className="flex items-center justify-center gap-3">
+            <button
+              onClick={handleStartRun}
+              disabled={loadingRuns}
+              className="px-6 py-2.5 rounded bg-lf-accent text-[#07080a] font-mono text-xs font-bold hover:bg-transparent hover:text-lf-accent hover:border-lf-accent border border-transparent transition-all duration-300 hover:shadow-[0_0_15px_rgba(249,115,22,0.3)]"
+            >
+              [ Launch Run Operations ]
+            </button>
+            {loopConfig && onCloneLoop && (
+              <button
+                onClick={() => onCloneLoop(loopConfig)}
+                className="px-4 py-2.5 rounded border border-lf-border text-lf-text-dim hover:text-white hover:border-lf-accent font-mono text-xs transition-colors"
+              >
+                [ Clone to Builder ]
+              </button>
+            )}
+          </div>
         </div>
       </>
     );
@@ -224,6 +383,8 @@ export default function Observatory({ loopId }: ObservatoryProps) {
         return { label: 'Stopped: Budget Exceeded', bg: 'bg-red-500/10 border-red-500/40', text: 'text-red-400', animate: false };
       case RunStatus.FAILED_ITERATIONS:
         return { label: 'Stopped: Max Iterations', bg: 'bg-red-500/10 border-red-500/40', text: 'text-red-400', animate: false };
+      case RunStatus.CANCELLED:
+        return { label: 'Cancelled', bg: 'bg-gray-700/30 border-gray-500/40', text: 'text-gray-300', animate: false };
       case RunStatus.ERROR:
         return { label: 'Execution Error', bg: 'bg-red-600/10 border-red-600/40', text: 'text-red-500', animate: false };
       default:
@@ -232,12 +393,13 @@ export default function Observatory({ loopId }: ObservatoryProps) {
   };
 
   const statusConfig = getStatusConfig(run.status);
-  const passScore = store.loops.find(l => l.id === run.loopId)?.passScore ?? 7.0;
+  const passScore = loopConfig?.passScore ?? 7.0;
   const activeAnomaly = run.iterations.find(it => it.anomalyType);
+  const isRunActive = !isTerminalRunStatus(run.status);
+  const costHeaderUnavailable = run.totalTokens > 0 && run.totalCostUsd === 0;
 
   return (
     <>
-      {/* Modals & toasts */}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       {snapshotModal.open && (
         <SnapshotModal
@@ -246,7 +408,55 @@ export default function Observatory({ loopId }: ObservatoryProps) {
         />
       )}
 
-      <div className="space-y-8">
+      <div className="space-y-6">
+        {/* ── Run History & Actions Bar ───────────────────────────────────── */}
+        <div className="bg-lf-surface/70 border border-lf-border rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
+            <span className="text-[10px] font-mono uppercase tracking-wider text-lf-text-dim">
+              Run History ({loopRuns.length}):
+            </span>
+            {loopRuns.length > 0 ? (
+              <select
+                value={run.id}
+                onChange={(e) => handleSelectRun(e.target.value)}
+                className="px-3 py-1.5 rounded bg-lf-bg border border-lf-border text-xs font-mono text-white focus:outline-none focus:border-lf-accent"
+              >
+                {loopRuns.map(r => (
+                  <option key={r.id} value={r.id}>
+                    #{r.id.slice(0, 8)} · {r.status} · {r.iterationCount} iters
+                    {r.latestScore !== undefined ? ` · ${r.latestScore.toFixed(1)}/10` : ''}
+                    {` · ${new Date(r.startedAt).toLocaleString()}`}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="text-xs font-mono text-gray-400">#{run.id.slice(0, 8)}</span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {loopConfig && onCloneLoop && (
+              <button
+                onClick={() => onCloneLoop(loopConfig)}
+                className="px-2.5 py-1.5 rounded border border-lf-border text-[10px] font-mono text-lf-text-dim hover:text-white hover:border-lf-accent transition-colors"
+              >
+                [ Clone Loop ]
+              </button>
+            )}
+            <button
+              onClick={() => handleExport('md')}
+              className="px-2.5 py-1.5 rounded border border-lf-border text-[10px] font-mono text-lf-text-dim hover:text-white hover:border-lf-accent transition-colors"
+            >
+              [ Export MD ]
+            </button>
+            <button
+              onClick={() => handleExport('json')}
+              className="px-2.5 py-1.5 rounded border border-lf-border text-[10px] font-mono text-lf-text-dim hover:text-white hover:border-lf-accent transition-colors"
+            >
+              [ Export JSON ]
+            </button>
+          </div>
+        </div>
 
         {/* ── Retrying Banner ─────────────────────────────────────────────── */}
         {run.status === RunStatus.RETRYING && (
@@ -256,6 +466,16 @@ export default function Observatory({ loopId }: ObservatoryProps) {
               <strong className="text-white">RETRYING STAGE ACTIVE (Attempt {run.retryCount}/3):</strong>{' '}
               {run.lastError || 'Transient provider network timeout. Retrying in 30s.'}
             </div>
+          </div>
+        )}
+
+        {/* ── Error Banner ────────────────────────────────────────────────── */}
+        {run.status === RunStatus.ERROR && run.lastError && !activeAnomaly && (
+          <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-4 text-red-400 font-mono text-xs">
+            <strong className="text-white uppercase">
+              Execution Error {run.lastErrorType ? `[${run.lastErrorType}]` : ''}:
+            </strong>{' '}
+            <span className="text-gray-300">{run.lastError}</span>
           </div>
         )}
 
@@ -281,25 +501,36 @@ export default function Observatory({ loopId }: ObservatoryProps) {
         {/* ── Run Header ──────────────────────────────────────────────────── */}
         <div className="bg-lf-surface border border-lf-border rounded-xl p-6 shadow-md">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center space-x-3 flex-wrap gap-y-2">
                 <h2 className="text-lg font-bold text-white font-mono uppercase tracking-wide">
-                  Run Instance: #{run.id.slice(0, 8)}
+                  {loopConfig ? loopConfig.name : `Run Instance: #${run.id.slice(0, 8)}`}
                 </h2>
                 <span className={`px-2.5 py-0.5 rounded-full border text-[10px] font-mono tracking-wider ${statusConfig.bg} ${statusConfig.text} ${statusConfig.animate ? 'animate-pulse' : ''}`}>
                   {statusConfig.animate && <span className="inline-block w-1.5 h-1.5 rounded-full bg-current mr-1.5 animate-ping"></span>}
                   {statusConfig.label}
                 </span>
+                {run.terminationReason && (
+                  <span className="px-2 py-0.5 rounded border border-lf-border bg-lf-bg text-[10px] font-mono text-lf-text-dim">
+                    Reason: {run.terminationReason}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-lf-text-dim mt-2 max-w-xl font-mono leading-relaxed truncate">
-                Target: {store.loops.find(l => l.id === run.loopId)?.goal || 'Loading...'}
+                Target: {loopConfig?.goal || 'Loading...'}
               </p>
             </div>
 
-            <div className="flex items-center space-x-6 bg-lf-bg/50 border border-lf-border/50 rounded-lg px-4 py-3 font-mono text-xs">
-              <div>
+            <div className="flex items-center space-x-5 bg-lf-bg/50 border border-lf-border/50 rounded-lg px-4 py-3 font-mono text-xs shrink-0">
+              <div title={costHeaderUnavailable ? 'cf-aig-cost header was not returned by AI Gateway for this run' : undefined}>
                 <div className="text-[10px] text-lf-text-dim uppercase tracking-wider">Cum. Cost</div>
-                <div className="text-sm font-bold text-lf-accent mt-0.5">${run.totalCostUsd.toFixed(4)}</div>
+                <div className="text-sm font-bold text-lf-accent mt-0.5">
+                  ${run.totalCostUsd.toFixed(4)}
+                  {costHeaderUnavailable && <span className="text-[10px] text-lf-text-dim ml-0.5">*</span>}
+                </div>
+                {costHeaderUnavailable && (
+                  <div className="text-[8px] text-lf-text-dim">No gateway cost header</div>
+                )}
               </div>
               <div className="w-px h-6 bg-lf-border"></div>
               <div>
@@ -311,16 +542,22 @@ export default function Observatory({ loopId }: ObservatoryProps) {
                 <div className="text-[10px] text-lf-text-dim uppercase tracking-wider">Cum. Tokens</div>
                 <div className="text-sm font-bold text-white mt-0.5">{run.totalTokens.toLocaleString()}</div>
               </div>
-              {![RunStatus.QUEUED, RunStatus.GENERATING, RunStatus.EVALUATING, RunStatus.RETRYING].includes(run.status) && (
-                <>
-                  <div className="w-px h-6 bg-lf-border"></div>
-                  <button
-                    onClick={handleStartRun}
-                    className="px-3 py-1.5 rounded bg-lf-accent text-[#07080a] font-bold font-mono text-[10px] hover:bg-transparent hover:text-lf-accent hover:border-lf-accent border border-transparent transition-all"
-                  >
-                    Rerun
-                  </button>
-                </>
+              <div className="w-px h-6 bg-lf-border"></div>
+              {isRunActive ? (
+                <button
+                  onClick={handleCancelRun}
+                  disabled={cancelling}
+                  className="px-3 py-1.5 rounded bg-red-500/15 text-red-400 border border-red-500/40 font-bold font-mono text-[10px] hover:bg-red-500/25 transition-all disabled:opacity-50"
+                >
+                  {cancelling ? 'Stopping...' : 'Cancel Run'}
+                </button>
+              ) : (
+                <button
+                  onClick={handleStartRun}
+                  className="px-3 py-1.5 rounded bg-lf-accent text-[#07080a] font-bold font-mono text-[10px] hover:bg-transparent hover:text-lf-accent hover:border-lf-accent border border-transparent transition-all"
+                >
+                  Rerun
+                </button>
               )}
             </div>
           </div>
@@ -329,12 +566,36 @@ export default function Observatory({ loopId }: ObservatoryProps) {
         {/* ── Score Progress Chart ─────────────────────────────────────────── */}
         {run.iterations.length > 0 && (
           <div className="bg-lf-surface border border-lf-border rounded-xl p-5 shadow-md">
-            <h3 className="text-xs font-bold font-mono text-lf-accent uppercase tracking-wider mb-4">
-              Score Progress
-            </h3>
+            <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
+              <h3 className="text-xs font-bold font-mono text-lf-accent uppercase tracking-wider">
+                Score Progress
+              </h3>
+              <div className="flex items-center gap-1.5 font-mono text-[10px]">
+                <button
+                  onClick={() => setChartMode('overall')}
+                  className={`px-2.5 py-1 rounded border transition-colors ${
+                    chartMode === 'overall'
+                      ? 'bg-lf-accent/15 border-lf-accent text-lf-accent'
+                      : 'border-lf-border text-lf-text-dim hover:text-white'
+                  }`}
+                >
+                  Overall Score
+                </button>
+                <button
+                  onClick={() => setChartMode('criteria')}
+                  className={`px-2.5 py-1 rounded border transition-colors ${
+                    chartMode === 'criteria'
+                      ? 'bg-lf-accent/15 border-lf-accent text-lf-accent'
+                      : 'border-lf-border text-lf-text-dim hover:text-white'
+                  }`}
+                >
+                  By Criterion
+                </button>
+              </div>
+            </div>
             <div className="w-full h-64">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={run.iterations} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
+                <LineChart data={chartData} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
                   <CartesianGrid stroke="#1f242e" strokeDasharray="3 3" vertical={false} />
                   <XAxis
                     dataKey="iterationNumber"
@@ -352,29 +613,53 @@ export default function Observatory({ loopId }: ObservatoryProps) {
                     contentStyle={{ backgroundColor: '#111318', borderColor: '#1f242e', borderRadius: '6px' }}
                     labelClassName="text-[10px] font-mono text-lf-text-dim"
                     itemStyle={{ fontSize: '11px', fontFamily: 'monospace', color: '#fff' }}
-                    formatter={(value: number) => [`Weighted Score: ${value.toFixed(2)}`]}
+                    formatter={(value: number, name: string) => [
+                      value.toFixed(2),
+                      name === 'score' ? 'Weighted Score' : name,
+                    ]}
                     labelFormatter={(label) => `Iteration #${label}`}
                   />
-                  <ReferenceLine
-                    y={passScore}
-                    stroke="#f97316"
-                    strokeDasharray="4 4"
-                    label={{
-                      value: `Pass Target (${passScore})`,
-                      fill: '#f97316',
-                      fontSize: 8,
-                      fontFamily: 'monospace',
-                      position: 'top',
-                    }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="score"
-                    stroke="#f97316"
-                    strokeWidth={2}
-                    activeDot={{ r: 6 }}
-                    dot={<CustomDot onClick={handleToggleCard} />}
-                  />
+                  {chartMode === 'overall' ? (
+                    <>
+                      <ReferenceLine
+                        y={passScore}
+                        stroke="#f97316"
+                        strokeDasharray="4 4"
+                        label={{
+                          value: `Pass Target (${passScore})`,
+                          fill: '#f97316',
+                          fontSize: 8,
+                          fontFamily: 'monospace',
+                          position: 'top',
+                        }}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="score"
+                        name="Weighted Score"
+                        stroke="#f97316"
+                        strokeWidth={2}
+                        activeDot={{ r: 6 }}
+                        dot={<CustomDot onClick={handleToggleCard} />}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <Legend wrapperStyle={{ fontSize: '10px', fontFamily: 'monospace' }} />
+                      {criterionSeries.map(cs => (
+                        <Line
+                          key={cs.id}
+                          type="monotone"
+                          dataKey={`cr_${cs.id}`}
+                          name={cs.name}
+                          stroke={cs.color}
+                          strokeWidth={2}
+                          dot={{ r: 3.5 }}
+                          activeDot={{ r: 5 }}
+                        />
+                      ))}
+                    </>
+                  )}
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -389,7 +674,9 @@ export default function Observatory({ loopId }: ObservatoryProps) {
 
           {run.iterations.slice().reverse().map((iteration, index) => {
             const realIdx = run.iterations.length - 1 - index;
+            const prevIteration = realIdx > 0 ? run.iterations[realIdx - 1] : undefined;
             const isExpanded = !!expandedCards[iteration.id];
+            const showDiff = !!diffOpenCards[iteration.id] && !!prevIteration;
             const hasAnomaly = !!iteration.anomalyType;
 
             return (
@@ -412,9 +699,14 @@ export default function Observatory({ loopId }: ObservatoryProps) {
                           <span className={`text-[9px] font-mono font-bold px-1.5 py-0.25 rounded ${iteration.verdict === 'pass' ? 'bg-emerald-500/10 text-emerald-500' : 'bg-lf-amber/10 text-lf-amber'}`}>
                             {iteration.verdict === 'pass' ? 'PASS' : 'FAIL'}
                           </span>
+                          {iteration.anomalyType && (
+                            <span className="text-[9px] font-mono font-bold px-1.5 py-0.25 rounded bg-red-500/15 text-red-400">
+                              {iteration.anomalyType}
+                            </span>
+                          )}
                         </div>
                         <div className="text-[10px] text-lf-text-dim font-mono mt-1">
-                          Cost: ${iteration.costUsd.toFixed(4)} | Tokens: {iteration.totalTokens}
+                          Cost: ${iteration.costUsd.toFixed(4)} | Tokens: {iteration.totalTokens.toLocaleString()}
                         </div>
                       </div>
                     </div>
@@ -468,15 +760,36 @@ export default function Observatory({ loopId }: ObservatoryProps) {
                         </div>
                       </div>
 
-                      {/* Generated output */}
+                      {/* Generated output / Diff view */}
                       <div>
-                        <div className="flex items-center justify-between mb-2">
-                          <div className="text-[10px] font-mono text-lf-accent uppercase">Generated Payload</div>
-                          <CopyButton text={iteration.generatorOutput} label="Copy Output" />
+                        <div className="flex items-center justify-between mb-2 gap-2">
+                          <div className="text-[10px] font-mono text-lf-accent uppercase">
+                            {showDiff ? `Output Diff (#${prevIteration!.iterationNumber} → #${iteration.iterationNumber})` : 'Generated Payload'}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {prevIteration && (
+                              <button
+                                onClick={() => handleToggleDiff(iteration.id)}
+                                className={`px-2.5 py-1 rounded border text-[9px] font-mono font-bold transition-all duration-200 ${
+                                  showDiff
+                                    ? 'bg-lf-accent/15 border-lf-accent text-lf-accent'
+                                    : 'border-lf-border text-lf-text-dim hover:text-white hover:border-lf-accent'
+                                }`}
+                              >
+                                {showDiff ? 'Show Raw Output' : 'Show Output Diff'}
+                              </button>
+                            )}
+                            <CopyButton text={iteration.generatorOutput} label="Copy Output" />
+                          </div>
                         </div>
-                        <div className="bg-lf-bg border border-lf-border rounded p-4 max-h-60 overflow-y-auto font-mono text-xs leading-relaxed text-gray-300 select-text whitespace-pre-wrap">
-                          {iteration.generatorOutput}
-                        </div>
+
+                        {showDiff && prevIteration ? (
+                          <OutputDiffView prevText={prevIteration.generatorOutput} nextText={iteration.generatorOutput} />
+                        ) : (
+                          <div className="bg-lf-bg border border-lf-border rounded p-4 max-h-60 overflow-y-auto font-mono text-xs leading-relaxed text-gray-300 select-text whitespace-pre-wrap">
+                            {iteration.generatorOutput}
+                          </div>
+                        )}
                       </div>
 
                       {/* Feedback */}
@@ -518,6 +831,9 @@ export default function Observatory({ loopId }: ObservatoryProps) {
                           Generator turns: <span className="text-white font-bold">{iteration.generatorTurnsUsed}</span>
                         </div>
                         <div>
+                          Infra retries: <span className="text-white font-bold">{iteration.generatorRetryCount}</span>
+                        </div>
+                        <div>
                           Duration: <span className="text-white font-bold">{(iteration.durationMs / 1000).toFixed(1)}s</span>
                         </div>
                         <div>
@@ -537,10 +853,9 @@ export default function Observatory({ loopId }: ObservatoryProps) {
                   )}
                 </div>
 
-                {/* ImprovementDiff between consecutive cards */}
-                {realIdx > 0 && (
+                {prevIteration && (
                   <ImprovementDiff
-                    prev={run.iterations[realIdx - 1]}
+                    prev={prevIteration}
                     curr={iteration}
                   />
                 )}
@@ -550,6 +865,33 @@ export default function Observatory({ loopId }: ObservatoryProps) {
         </div>
       </div>
     </>
+  );
+}
+
+// ── OutputDiffView ────────────────────────────────────────────────────────────
+
+function OutputDiffView({ prevText, nextText }: { prevText: string; nextText: string }) {
+  const diffLines = useMemo(() => computeLineDiff(prevText, nextText), [prevText, nextText]);
+
+  return (
+    <div className="bg-lf-bg border border-lf-border rounded p-3 max-h-72 overflow-y-auto font-mono text-xs leading-relaxed select-text">
+      {diffLines.map((line, i) => {
+        const lineClass =
+          line.type === 'added'
+            ? 'bg-emerald-500/15 text-emerald-300 border-l-2 border-emerald-500 pl-2'
+            : line.type === 'removed'
+            ? 'bg-red-500/15 text-red-300 border-l-2 border-red-500 pl-2'
+            : 'text-gray-400 pl-2.5';
+        const prefix = line.type === 'added' ? '+' : line.type === 'removed' ? '-' : ' ';
+
+        return (
+          <div key={i} className={`whitespace-pre-wrap py-0.5 ${lineClass}`}>
+            <span className="select-none opacity-60 mr-2">{prefix}</span>
+            {line.text || ' '}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 

@@ -101,6 +101,7 @@ export enum RunStatus {
   SUCCEEDED  = "SUCCEEDED",
   FAILED_BUDGET     = "FAILED_BUDGET",
   FAILED_ITERATIONS = "FAILED_ITERATIONS",
+  CANCELLED  = "CANCELLED",
   ERROR      = "ERROR",
 }
 
@@ -111,6 +112,7 @@ export enum RunTerminationReason {
   MAX_ITERATIONS = "MAX_ITERATIONS",
   MAX_BUDGET     = "MAX_BUDGET",
   ANOMALY        = "ANOMALY",
+  CANCELLED      = "CANCELLED",
   ERROR          = "ERROR",
 }
 
@@ -135,6 +137,19 @@ export interface RunRecord {
   lastError?: string;
   lastErrorType?: ErrorType;
   lastErrorAt?: string;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export interface RunSummary {
+  id: string;
+  loopId: string;
+  status: RunStatus;
+  terminationReason?: RunTerminationReason;
+  totalCostUsd: number;
+  totalTokens: number;
+  iterationCount: number;
+  latestScore?: number;
   startedAt: string;
   finishedAt?: string;
 }

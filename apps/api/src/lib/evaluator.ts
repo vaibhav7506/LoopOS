@@ -1,8 +1,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // apps/api/src/lib/evaluator.ts
 //
-// Evaluator (Groq/OpenAI compatible test-only version).
-//
+// Evaluator (Groq/OpenAI-compatible implementation).
+// Evaluates candidate output strictly against the user-configured rubric.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import type {
@@ -14,8 +14,12 @@ import type {
 } from '@loopos/shared';
 import { ErrorType } from '@loopos/shared';
 import type { Env } from '../types';
-
-// ── Internal error class ──────────────────────────────────────────────────────
+import {
+  AiClientError,
+  callChatCompletionWithRetry,
+  sleep,
+  type CallAccumulators,
+} from './ai-client';
 
 export class EvaluatorError extends Error {
   constructor(
@@ -27,12 +31,8 @@ export class EvaluatorError extends Error {
   }
 }
 
-// ── Constants ─────────────────────────────────────────────────────────────────
-
 const EVALUATOR_MAX_TOKENS = 1_536;
 const MAX_PARSE_RETRIES = 2;
-
-// ── Evaluator system prompt ───────────────────────────────────────────────────
 
 const EVALUATOR_SYSTEM_PROMPT = `You are a strict, impartial evaluator. You did not write the work you are grading.
 You must evaluate ONLY against the rubric criteria provided. Do not invent new criteria. Do not be lenient because an attempt is close.
@@ -60,26 +60,13 @@ Schema:
   }
 }`;
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-function parseCfAigCost(response: Response): number {
-  const raw = response.headers.get('cf-aig-cost');
-  if (!raw) return 0;
-  const val = parseFloat(raw);
-  return Number.isFinite(val) ? val : 0;
-}
-
 function buildUserMessage(rubric: RubricCriterion[], generatorOutput: string): string {
   const rubricJson = JSON.stringify(
     rubric.map(c => ({
-      id:          c.id,
-      name:        c.name,
+      id: c.id,
+      name: c.name,
       description: c.description,
-      weight:      c.weight,
+      weight: c.weight,
     })),
     null,
     2,
@@ -92,7 +79,7 @@ ${rubricJson}
 ${generatorOutput}`;
 }
 
-function computeWeightedScore(criterionResults: CriterionResult[]): number {
+export function computeWeightedScore(criterionResults: CriterionResult[]): number {
   if (criterionResults.length === 0) return 0;
   let weightedSum = 0;
   let totalWeight = 0;
@@ -103,66 +90,99 @@ function computeWeightedScore(criterionResults: CriterionResult[]): number {
   return totalWeight === 0 ? 0 : weightedSum / totalWeight;
 }
 
-function deriveVerdict(
+export function deriveVerdict(
   criterionResults: CriterionResult[],
   weightedScore: number,
   passScore: number,
 ): 'pass' | 'fail' {
+  if (criterionResults.length === 0) return 'fail';
   const allCriteriaPassed = criterionResults.every(cr => cr.passed);
   return allCriteriaPassed && weightedScore >= passScore ? 'pass' : 'fail';
 }
 
-// ── Raw model output type (internal) ─────────────────────────────────────────
-
 interface RawCriterionResult {
-  criterionId:   string;
+  criterionId: string;
   criterionName: string;
-  weight:        number;
-  score:         number;
-  passed:        boolean;
-  reason:        string;
+  weight: number;
+  score: number;
+  passed: boolean;
+  reason: string;
 }
 
 interface RawFeedback {
-  summary:         string;
-  issues:          string[];
+  summary: string;
+  issues: string[];
   recommendations: string[];
 }
 
 interface RawEvaluatorJson {
   criterionResults: RawCriterionResult[];
-  feedback:         RawFeedback;
+  feedback: RawFeedback;
 }
 
-function parseEvaluatorJson(raw: string): RawEvaluatorJson {
+export function extractJsonString(raw: string): string {
+  const trimmed = raw.trim();
+  const fenceMatch = trimmed.match(/^```(?:json)?\s*\r?\n?([\s\S]*?)\r?\n?```$/i);
+  if (fenceMatch) {
+    return fenceMatch[1].trim();
+  }
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1);
+  }
+  return trimmed;
+}
+
+export function parseEvaluatorJson(raw: string, rubric: RubricCriterion[]): RawEvaluatorJson {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(extractJsonString(raw));
   } catch {
     throw new Error('JSON.parse failed');
   }
 
+  if (typeof parsed !== 'object' || parsed === null) {
+    throw new Error('Parsed evaluator output is not an object');
+  }
+
   const obj = parsed as Record<string, unknown>;
 
-  if (!Array.isArray(obj.criterionResults)) {
-    throw new Error('criterionResults is not an array');
+  if (!Array.isArray(obj.criterionResults) || obj.criterionResults.length === 0) {
+    throw new Error('criterionResults is missing or empty');
   }
   if (typeof obj.feedback !== 'object' || obj.feedback === null) {
     throw new Error('feedback is missing or not an object');
   }
 
+  const rubricIds = new Set(rubric.map(r => r.id));
+  const seenIds = new Set<string>();
+
   for (const [i, cr] of (obj.criterionResults as unknown[]).entries()) {
     const c = cr as Record<string, unknown>;
     if (
-      typeof c.criterionId   !== 'string' ||
+      typeof c !== 'object' ||
+      c === null ||
+      typeof c.criterionId !== 'string' ||
       typeof c.criterionName !== 'string' ||
-      typeof c.weight        !== 'number' ||
-      typeof c.score         !== 'number' ||
-      typeof c.passed        !== 'boolean' ||
-      typeof c.reason        !== 'string'
+      typeof c.weight !== 'number' || !Number.isFinite(c.weight) ||
+      typeof c.score !== 'number' || !Number.isFinite(c.score) ||
+      typeof c.passed !== 'boolean' ||
+      typeof c.reason !== 'string'
     ) {
       throw new Error(`criterionResults[${i}] is missing required fields or has wrong types`);
     }
+    if (!rubricIds.has(c.criterionId)) {
+      throw new Error(`criterionResults[${i}] has unknown criterionId: ${c.criterionId}`);
+    }
+    if (seenIds.has(c.criterionId)) {
+      throw new Error(`criterionResults[${i}] duplicates criterionId: ${c.criterionId}`);
+    }
+    seenIds.add(c.criterionId);
+  }
+
+  if (seenIds.size !== rubricIds.size) {
+    throw new Error(`criterionResults missing ${rubricIds.size - seenIds.size} rubric criteria`);
   }
 
   const fb = obj.feedback as Record<string, unknown>;
@@ -174,99 +194,15 @@ function parseEvaluatorJson(raw: string): RawEvaluatorJson {
     throw new Error('feedback is missing required fields');
   }
 
-  return parsed as RawEvaluatorJson;
-}
-
-// ── OpenAI API types (internal to this file) ──────────────────────────────────
-
-interface OpenAIResponse {
-  choices: Array<{
-    message: {
-      role: string;
-      content: string;
-    };
-    finish_reason: string;
-  }>;
-  usage?: {
-    prompt_tokens: number;
-    completion_tokens: number;
+  return {
+    criterionResults: obj.criterionResults as RawCriterionResult[],
+    feedback: {
+      summary: fb.summary,
+      issues: (fb.issues as unknown[]).map(item => String(item)),
+      recommendations: (fb.recommendations as unknown[]).map(item => String(item)),
+    },
   };
 }
-
-// ── Core HTTP call (single-turn, with parse-failure retry) ───────────────────
-
-async function callGroqEvaluator(
-  url: string,
-  body: Record<string, unknown>,
-  apiKey: string,
-  costAccum: { totalCostUsd: number },
-): Promise<{ rawText: string; inputTokens: number; outputTokens: number }> {
-  const TRANSIENT_CODES = new Set([408, 429, 503, 504]);
-  const BACKOFF = [1_000, 4_000, 16_000] as const;
-  let attempt = 0;
-
-  while (true) {
-    let response: Response;
-    try {
-      response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type':  'application/json',
-          'Authorization': `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify(body),
-      });
-    } catch (networkErr) {
-      const msg = networkErr instanceof Error ? networkErr.message : 'Network error';
-      const isTransient = ['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'fetch failed'].some(
-        p => msg.includes(p),
-      );
-      if (isTransient && attempt < 3) {
-        await sleep(BACKOFF[attempt] ?? 16_000);
-        attempt++;
-        continue;
-      }
-      const errType = msg.includes('ETIMEDOUT') ? ErrorType.TIMEOUT : ErrorType.NETWORK;
-      throw new EvaluatorError(msg, errType);
-    }
-
-    costAccum.totalCostUsd += parseCfAigCost(response);
-
-    if (response.ok) {
-      const json = (await response.json()) as OpenAIResponse;
-      const rawText = json.choices[0]?.message?.content ?? '';
-
-      return {
-        rawText,
-        inputTokens:  json.usage?.prompt_tokens  ?? 0,
-        outputTokens: json.usage?.completion_tokens ?? 0,
-      };
-    }
-
-    if (TRANSIENT_CODES.has(response.status) && attempt < 3) {
-      let waitMs = BACKOFF[attempt] ?? 16_000;
-      if (response.status === 429) {
-        const retryAfter = response.headers.get('Retry-After');
-        if (retryAfter) {
-          const secs = parseFloat(retryAfter);
-          if (Number.isFinite(secs) && secs > 0) waitMs = secs * 1_000;
-        }
-      }
-      await sleep(waitMs);
-      attempt++;
-      continue;
-    }
-
-    const bodyText = await response.text().catch(() => '');
-    const errType  = response.status === 429 ? ErrorType.RATE_LIMIT : ErrorType.PROVIDER_ERROR;
-    throw new EvaluatorError(
-      `Groq error ${response.status}: ${bodyText.slice(0, 256)}`,
-      errType,
-    );
-  }
-}
-
-// ── Public evaluator entry point ─────────────────────────────────────────────
 
 export async function runEvaluator(
   config: LoopConfig,
@@ -274,40 +210,56 @@ export async function runEvaluator(
   env: Env,
 ): Promise<EvaluatorResult> {
   const url = `${env.AI_GATEWAY_BASE}/chat/completions`;
-
   const userMessage = buildUserMessage(config.rubric, generatorOutput);
 
   const requestBody: Record<string, unknown> = {
-    model:      'openai/gpt-oss-20b',
+    model: 'openai/gpt-oss-20b',
     max_tokens: EVALUATOR_MAX_TOKENS,
-    messages:   [
+    messages: [
       { role: 'system', content: EVALUATOR_SYSTEM_PROMPT },
-      { role: 'user', content: userMessage }
+      { role: 'user', content: userMessage },
     ],
   };
 
-  const costAccum = { totalCostUsd: 0 };
+  const accum: CallAccumulators = {
+    infraRetries: 0,
+    allCallsCostUsd: 0,
+  };
 
-  let totalInputTokens  = 0;
+  let totalInputTokens = 0;
   let totalOutputTokens = 0;
   let parseAttempt = 0;
-  let lastRawJson  = '';
+  let lastRawJson = '';
 
   while (true) {
-    const { rawText, inputTokens, outputTokens } = await callGroqEvaluator(
-      url,
-      requestBody,
-      env.GROQ_API_KEY,
-      costAccum,
-    );
+    let rawText: string;
+    let inputTokens: number;
+    let outputTokens: number;
 
-    lastRawJson       = rawText;
-    totalInputTokens  += inputTokens;
+    try {
+      const res = await callChatCompletionWithRetry(
+        url,
+        requestBody,
+        env.GROQ_API_KEY,
+        accum,
+      );
+      rawText = res.content;
+      inputTokens = res.inputTokens;
+      outputTokens = res.outputTokens;
+    } catch (err) {
+      if (err instanceof AiClientError) {
+        throw new EvaluatorError(err.message, err.errorType);
+      }
+      throw err;
+    }
+
+    lastRawJson = rawText;
+    totalInputTokens += inputTokens;
     totalOutputTokens += outputTokens;
 
     let parsed: RawEvaluatorJson;
     try {
-      parsed = parseEvaluatorJson(rawText);
+      parsed = parseEvaluatorJson(rawText, config.rubric);
     } catch (parseErr) {
       if (parseAttempt < MAX_PARSE_RETRIES) {
         parseAttempt++;
@@ -322,21 +274,25 @@ export async function runEvaluator(
       );
     }
 
-    const criterionResults: CriterionResult[] = parsed.criterionResults.map(cr => ({
-      criterionId:   cr.criterionId,
-      criterionName: cr.criterionName,
-      weight:        cr.weight,
-      score:         cr.score,
-      passed:        cr.passed,
-      reason:        cr.reason,
-    }));
+    const rubricById = new Map(config.rubric.map(r => [r.id, r]));
+    const criterionResults: CriterionResult[] = parsed.criterionResults.map(cr => {
+      const rubricItem = rubricById.get(cr.criterionId);
+      return {
+        criterionId: cr.criterionId,
+        criterionName: rubricItem?.name ?? cr.criterionName,
+        weight: rubricItem?.weight ?? cr.weight,
+        score: Math.max(0, Math.min(10, cr.score)),
+        passed: cr.passed,
+        reason: cr.reason,
+      };
+    });
 
     const score = computeWeightedScore(criterionResults);
     const verdict = deriveVerdict(criterionResults, score, config.passScore);
 
     const feedback: StructuredFeedback = {
-      summary:         parsed.feedback.summary,
-      issues:          parsed.feedback.issues,
+      summary: parsed.feedback.summary,
+      issues: parsed.feedback.issues,
       recommendations: parsed.feedback.recommendations,
     };
 
@@ -345,9 +301,9 @@ export async function runEvaluator(
       score,
       verdict,
       feedback,
-      inputTokens:  totalInputTokens,
+      inputTokens: totalInputTokens,
       outputTokens: totalOutputTokens,
-      costUsd: costAccum.totalCostUsd,
+      costUsd: accum.allCallsCostUsd,
       rawJson: lastRawJson,
     };
   }
