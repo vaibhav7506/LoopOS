@@ -213,7 +213,7 @@ export async function runEvaluator(
   const userMessage = buildUserMessage(config.rubric, generatorOutput);
 
   const requestBody: Record<string, unknown> = {
-    model: 'llama-3.1-8b-instant',
+    model: 'openai/gpt-oss-20b',
     max_tokens: EVALUATOR_MAX_TOKENS,
     messages: [
       { role: 'system', content: EVALUATOR_SYSTEM_PROMPT },
