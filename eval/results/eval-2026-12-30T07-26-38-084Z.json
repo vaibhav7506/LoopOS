@@ -1,0 +1,79 @@
+{
+  "runId": "eval-2026-12-30T07-26-38-084Z",
+  "timestamp": "2026-12-30T07:26:38.087Z",
+  "datasetVersion": "1.0.0",
+  "datasetSha256": "5bf3a57eccd3859501ae1449f02462751be5bf914ee38f2b188c34414a24ec39",
+  "caseCount": 40,
+  "config": {
+    "temperature": 0.2,
+    "maxTokens": 1024,
+    "timeoutMs": 45000,
+    "maxRetries": 3,
+    "pricingEffectiveDate": "2026-12-30",
+    "pricingNote": "Estimated public per-1M token list rates as of 2026-12-30; overridden automatically when Cloudflare AI Gateway returns a cf-aig-cost header.",
+    "models": [
+      {
+        "modelId": "openai/gpt-oss-120b",
+        "provider": "groq",
+        "tier": "open-source",
+        "pricingPer1M": {
+          "inputUsd": 0.15,
+          "outputUsd": 0.6
+        }
+      },
+      {
+        "modelId": "gpt-4o-mini",
+        "provider": "openai",
+        "tier": "commercial",
+        "pricingPer1M": {
+          "inputUsd": 0.15,
+          "outputUsd": 0.6
+        }
+      }
+    ]
+  },
+  "aggregates": [
+    {
+      "modelKey": "groq_oss",
+      "modelId": "openai/gpt-oss-120b",
+      "provider": "groq",
+      "tier": "open-source",
+      "status": "PENDING_RUN",
+      "missingEnvVar": "GROQ_API_KEY",
+      "totalCases": 0,
+      "completedCases": 0,
+      "passedCases": 0,
+      "passRatePct": 0,
+      "avgRubricScore": 0,
+      "medianLatencyMs": 0,
+      "p95LatencyMs": 0,
+      "totalCostUsd": 0,
+      "estCostPer1kCallsUsd": 0,
+      "errorCount": 0,
+      "timeoutCount": 0,
+      "totalRetries": 0
+    },
+    {
+      "modelKey": "openai_commercial",
+      "modelId": "gpt-4o-mini",
+      "provider": "openai",
+      "tier": "commercial",
+      "status": "PENDING_RUN",
+      "missingEnvVar": "OPENAI_API_KEY",
+      "totalCases": 0,
+      "completedCases": 0,
+      "passedCases": 0,
+      "passRatePct": 0,
+      "avgRubricScore": 0,
+      "medianLatencyMs": 0,
+      "p95LatencyMs": 0,
+      "totalCostUsd": 0,
+      "estCostPer1kCallsUsd": 0,
+      "errorCount": 0,
+      "timeoutCount": 0,
+      "totalRetries": 0
+    }
+  ],
+  "failingCases": [],
+  "records": []
+}

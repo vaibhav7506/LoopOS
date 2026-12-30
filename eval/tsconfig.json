@@ -1,0 +1,14 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node", "@cloudflare/workers-types"],
+    "noEmit": true,
+    "baseUrl": "..",
+    "paths": {
+      "@loopos/shared": ["./packages/shared/src/types.ts"]
+    }
+  },
+  "include": ["./**/*.ts"]
+}

@@ -10,12 +10,15 @@
     "dev:web": "npm run dev --workspace=apps/web",
     "deploy:api": "npm run deploy --workspace=apps/api",
     "build:web": "npm run build --workspace=apps/web",
-    "typecheck": "tsc --noEmit -p apps/api/tsconfig.json && npm exec --workspace=apps/web -- tsc --noEmit",
+    "typecheck": "tsc --noEmit -p apps/api/tsconfig.json && npm exec --workspace=apps/web -- tsc --noEmit && tsc --noEmit -p eval/tsconfig.json",
     "test": "vitest run",
+    "eval:run": "tsx eval/run_golden_eval.ts",
     "db:migrate:local": "wrangler d1 execute loopos --local --file=apps/api/src/db/schema.sql --config apps/api/wrangler.toml",
     "db:migrate:remote": "wrangler d1 execute loopos --remote --file=apps/api/src/db/schema.sql --config apps/api/wrangler.toml"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.18",
     "vitest": "^5.1.2"
   }
 }
